@@ -11,7 +11,7 @@ public static class Binder
 {
     // BND4 entry pointers are absolute within the binder.
     public const int HeaderSize = 64;
-    private const int EntryStoredSize = 8, EntryRawSize = 16, EntryDataOffset = 24, EntryNameOffset = 32;
+    private const int EntryStoredSize = 8, EntryRawSize = 16, EntryDataOffset = 24, EntryId = 28, EntryNameOffset = 32;
 
     // PARAM header and row pointers are relative to the start of the table.
     private const int ParamHeaderSize = 64, ParamRowCount = 10, ParamTypeOffset = 16, ParamDataOffset = 48;
@@ -21,6 +21,24 @@ public static class Binder
                         Dictionary<RowKey, RowLocation> Rows)
     {
         public int Offset(RowKey key) => Rows[key].Offset;
+    }
+
+    // Character binders contain several file types. Find the requested member by ID.
+    internal static Span<byte> EntryData(byte[] data, int id)
+    {
+        if (!data.AsSpan(0, 4).SequenceEqual("BND4"u8)) throw new InvalidDataException("Invalid BND4 header.");
+        int count = ToInt32(data, 12);
+        int stride = checked((int)ToInt64(data, 32));
+        for (int i = 0; i < count; i++)
+        {
+            int entry = HeaderSize + stride * i;
+            if (ToInt32(data, entry + EntryId) != id) continue;
+            int size = checked((int)ToInt64(data, entry + EntryStoredSize));
+            if (size != ToInt64(data, entry + EntryRawSize))
+                throw new InvalidDataException($"Expected an uncompressed BND4 entry {id}.");
+            return data.AsSpan(ToInt32(data, entry + EntryDataOffset), size);
+        }
+        throw new InvalidDataException($"Missing BND4 entry {id}.");
     }
 
     public static Dictionary<string, Table> Index(byte[] data)

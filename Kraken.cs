@@ -10,7 +10,8 @@ public sealed record Oodle(OodleVersion Version, string Digest);
 // Use the game's own Oodle codec for DCX/KRAK, loaded only from the verified install.
 internal sealed class Kraken : IDisposable
 {
-    private const int HeaderSize = 76;
+    private const int HeaderSize = Dcx.HeaderSize;
+    private const int MaxCompressionOverhead = 1_000_000;
     private const int Compressor = 8;
     private delegate long SizeV6(long size);
     private delegate long SizeV8(int codec, long size);
@@ -25,9 +26,11 @@ internal sealed class Kraken : IDisposable
     private readonly int decodePadding;
     private readonly Compress compress;
     private readonly Decompress decompress;
+    private readonly int maxLength;
 
-    public Kraken(string game, Oodle oodle)
+    public Kraken(string game, Oodle oodle, int maxLength = 1_000_000)
     {
+        this.maxLength = maxLength;
         string path = Path.Combine(game, $"oo2core_{(int)oodle.Version}_win64.dll");
         using var file = File.OpenRead(path);
         if (Convert.ToHexString(SHA256.HashData(file)) != oodle.Digest)
@@ -63,7 +66,7 @@ internal sealed class Kraken : IDisposable
     {
         int length = BinaryPrimitives.ReadInt32BigEndian(dcx.AsSpan(28));
         int size = BinaryPrimitives.ReadInt32BigEndian(dcx.AsSpan(32));
-        if (!dcx.AsSpan(40, 4).SequenceEqual("KRAK"u8) || length is <= 0 or > 1_000_000 ||
+        if (!dcx.AsSpan(40, 4).SequenceEqual("KRAK"u8) || length <= 0 || length > maxLength ||
             size <= 0 || size > dcx.Length - HeaderSize)
             throw new InvalidDataException("Expected a KRAK asset.");
         var result = new byte[length + decodePadding];
@@ -74,8 +77,9 @@ internal sealed class Kraken : IDisposable
 
     public byte[] Encode(byte[] original, byte[] raw)
     {
+        if (raw.Length > maxLength) throw new InvalidDataException("KRAK asset exceeds the size limit.");
         long capacity = bound(raw.Length);
-        if (capacity < raw.Length || capacity > 10_000_000)
+        if (capacity < raw.Length || capacity > (long)maxLength + MaxCompressionOverhead)
             throw new InvalidDataException("Invalid Kraken buffer size.");
         var packed = new byte[capacity];
         int size = checked((int)compress(Compressor, raw, raw.Length, packed, 6, 0, 0, 0, 0, 0));

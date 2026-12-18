@@ -29,16 +29,16 @@ internal sealed class GameArchive : IDisposable
         var exponent = new BigInteger(key.Exponent, true, true);
         // Each 256-byte block encodes 255 bytes, including leading zeroes.
         index = new byte[bhd.Length / 256 * 255];
-        for (int i = 0; i < bhd.Length / 256; i++)
+        Parallel.For(0, bhd.Length / 256, i =>
         {
             var block = new BigInteger(bhd.AsSpan(i * 256, 256), true, true);
             var bytes = BigInteger.ModPow(block, exponent, modulus).ToByteArray(true, true);
             bytes.CopyTo(index, (i + 1) * 255 - bytes.Length);
-        }
+        });
         data = File.OpenRead(Path.Combine(game, archive.Name + ".bdt"));
     }
 
-    public byte[] Read(string name, int entry, string digest)
+    public byte[] Read(string name, int entry, string digest, bool allowPartialEncryption = false)
     {
         bool wide = archive.Layout == ArchiveLayout.Hash64;
         ulong hash = 0;
@@ -47,24 +47,43 @@ internal sealed class GameArchive : IDisposable
             throw new InvalidDataException($"Wrong {archive.Name} entry for {name}.");
 
         int size = ToInt32(index, entry + (wide ? 8 : 4));
-        int key = ToInt32(index, entry + (wide ? 32 : 24));
-        if (key == 0 && archive.RequireEncryption)
+        int keyOffset = ToInt32(index, entry + (wide ? 32 : 24));
+        if (keyOffset == 0 && archive.RequireEncryption)
             throw new InvalidDataException($"Expected encrypted archive data for {name}.");
         data.Position = ToInt64(index, entry + (wide ? 16 : 8));
         var dcx = new byte[size];
         data.ReadExactly(dcx);
-        if (key != 0)
-        {
-            if (ToInt32(index, key + 16) != 1 || ToInt64(index, key + 20) != 0 ||
-                ToInt64(index, key + 28) != size)
-                throw new InvalidDataException($"Unexpected archive layout for {name}.");
-            using var aes = Aes.Create();
-            aes.Key = index[key..(key + 16)];
-            dcx = aes.DecryptEcb(dcx, PaddingMode.None);
-        }
+        if (keyOffset != 0) DecryptRanges(name, dcx, keyOffset, allowPartialEncryption);
         if (Convert.ToHexString(SHA256.HashData(dcx)) != digest)
             throw new InvalidDataException($"{name} differs from vanilla {archive.Name}.");
         return dcx;
+    }
+
+    // BHD5 stores a 16-byte AES key, a range count, then pairs of 64-bit offsets.
+    private void DecryptRanges(string name, Span<byte> dcx, int keyOffset, bool allowPartialEncryption)
+    {
+        const int keySize = 16, rangeSize = 2 * sizeof(long);
+        int count = ToInt32(index, keyOffset + keySize);
+        int firstRange = keyOffset + keySize + sizeof(int);
+        if (!allowPartialEncryption && (count != 1 || ToInt64(index, firstRange) != 0 ||
+            ToInt64(index, firstRange + sizeof(long)) != dcx.Length))
+            throw new InvalidDataException($"Expected full encryption for {name}.");
+
+        using var aes = Aes.Create();
+        aes.Key = index[keyOffset..(keyOffset + keySize)];
+        int previousEnd = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int range = firstRange + rangeSize * i;
+            int start = checked((int)ToInt64(index, range));
+            int end = checked((int)ToInt64(index, range + sizeof(long)));
+            if (start == -1 && end == -1) continue; // Unused range in a character binder.
+            if (start < previousEnd || end <= start || end > dcx.Length || (end - start) % 16 != 0)
+                throw new InvalidDataException($"Invalid encrypted range {start}..{end} for {name}.");
+            var block = dcx[start..end];
+            aes.DecryptEcb(block, block, PaddingMode.None);
+            previousEnd = end;
+        }
     }
 
     public void Dispose() => data.Dispose();

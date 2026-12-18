@@ -2,9 +2,12 @@ using System.Security.Cryptography;
 
 namespace WarpedSoft;
 
-public sealed record BuildResult(byte[] Stock, Patching Patch, Graphics.Result? Graphics, string Output);
+public sealed record BuildResult(byte[] Stock, Patching Patch, Graphics.Result? Graphics, string Output)
+{
+    public string? AnimationDigest { get; init; }
+}
 
-public sealed class ModBuilder(Regulation regulation, Graphics graphics)
+public sealed class ModBuilder(Regulation regulation, Graphics graphics, DrinkMovement? drinking = null)
 {
     public Regulation Regulation { get; } = regulation;
 
@@ -22,14 +25,16 @@ public sealed class ModBuilder(Regulation regulation, Graphics graphics)
         Console.WriteLine($"Decoded SHA-256: {Convert.ToHexString(SHA256.HashData(patch.Data))}");
 
         Directory.CreateDirectory(output);
-        var result = graphics.Build(Path.GetDirectoryName(input)!, output);
+        string game = Path.GetDirectoryName(input)!;
+        var result = graphics.Build(game, output);
         if (result != null)
         {
             Console.WriteLine($"Graphics: {result.Changed} of {result.Inputs} files, {result.Ca} CA and {result.Vignette} vignette edits.");
             Console.WriteLine($"Decoded graphics SHA-256: {result.Digest}");
         }
+        var animationDigest = drinking?.Build(game, output);
         Regulation.Write(target, header, patch.Data);
         Console.WriteLine($"Verified {patch.Operations} operations on {patch.Targets} distinct fields.");
-        return new BuildResult(stock, patch, result, output);
+        return new BuildResult(stock, patch, result, output) { AnimationDigest = animationDigest };
     }
 }
